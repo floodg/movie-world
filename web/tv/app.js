@@ -353,15 +353,19 @@ function enableMouseDrag(scroller) {
 let watchedProgress = new Map();
 let watchedProgressRequest = 0;
 let continueWatching = [];
+let recentlyAdded = [];
 let historyRequest = 0;
 /** @type {Map<string, {movie_id:number, position:number, duration:number|null, finished:boolean, updated_at:number}>} */
 let watchStore = new Map();
 const continueWatchingEl = document.getElementById("continue-watching");
 const continueWatchingRow = document.getElementById("continue-watching-row");
+const recentlyAddedEl = document.getElementById("recently-added");
+const recentlyAddedRow = document.getElementById("recently-added-row");
 const historyEl = document.getElementById("history");
 const historyMoviesEl = document.getElementById("history-movies");
 const historyStatusEl = document.getElementById("history-status");
 enableMouseDrag(continueWatchingRow);
+enableMouseDrag(recentlyAddedRow);
 const WATCH_LOCAL_KEY = "movie-world-watch-progress";
 
 function loadLocalWatchStore() {
@@ -439,6 +443,12 @@ function renderContinueWatching() {
   const shown = continueWatching.filter(movieMatchesYear);
   continueWatchingRow.replaceChildren(...shown.map(movieCard));
   continueWatchingEl.hidden = favouritesEl.hidden || !shown.length;
+}
+
+function renderRecentlyAdded() {
+  const shown = recentlyAdded.filter(movieMatchesYear);
+  recentlyAddedRow.replaceChildren(...shown.map(movieCard));
+  recentlyAddedEl.hidden = favouritesEl.hidden || !shown.length;
 }
 
 async function renderHistory() {
@@ -1138,6 +1148,7 @@ function showBrowse() {
   resultsEl.replaceChildren();
   favouritesEl.hidden = false;
   continueWatchingEl.hidden = !continueWatchingRow.childElementCount;
+  recentlyAddedEl.hidden = !recentlyAddedRow.childElementCount;
   genresEl.hidden = false;
   railEl.hidden = openGenreId == null;
 }
@@ -1145,6 +1156,7 @@ function showBrowse() {
 function hideBrowse() {
   favouritesEl.hidden = true;
   continueWatchingEl.hidden = true;
+  recentlyAddedEl.hidden = true;
   genresEl.hidden = true;
   railEl.hidden = true;
   resultsEl.hidden = false;
@@ -1501,6 +1513,7 @@ function commitYearFilter() {
   syncYearFilterUi();
   renderFavourites();
   renderContinueWatching();
+  renderRecentlyAdded();
   refreshOpenRail();
   refreshResultsForYear();
 }
@@ -1592,6 +1605,13 @@ syncYearFilterUi();
 renderFavourites();
 refreshWatchedProgress();
 if (window.MovieWorldCloud && window.MovieWorldCloud.start) window.MovieWorldCloud.start();
+
+fetchJson("/api/movies/recently-added")
+  .then((movies) => {
+    recentlyAdded = movies;
+    renderRecentlyAdded();
+  })
+  .catch(() => {});
 
 fetchJson("/api/genres")
   .then((rows) => {
