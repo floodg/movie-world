@@ -27,7 +27,15 @@ python server.py
 
 Open http://127.0.0.1:8765 in your browser. Stop the server with Ctrl+C.
 
-The server reads the included `sql-lite/movie-world.sqlite` catalogue in read-only mode. Personal data is stored separately in `.local/jobs.sqlite`, alongside existing playback state. Browser favourites and history are adopted once per account, and existing PC resume points are preserved. The browser retains an offline cache and queues edits until the PC is reachable.
+The server starts with the included `sql-lite/movie-world.sqlite` catalogue. Personal data is stored separately in `.local/jobs.sqlite`, alongside existing playback state. Browser favourites and history are adopted once per account, and existing PC resume points are preserved. The browser retains an offline cache and queues edits until the PC is reachable.
+
+### Google Docs catalogue updates
+
+Save the movie list's Google Docs sharing URL as the only line in `.local/catalogue-source.url`, or set `MOVIE_WORLD_CATALOGUE_URL` in the server's environment. The PC must be able to download the document's DOCX export without signing in. The list can use linked movie titles or put a Telegram video link on the same line as the title. Include the release year where possible to distinguish movies with the same title.
+
+Set `TMDB_API_KEY` in the server's environment or the project's local `.env` file for descriptions, artwork, genres and cast. Restart the PC server after configuring the source. The first check compares the complete list against a working copy of the existing catalogue in `.local/catalogue.sqlite`. Following checks run at most once every 72 hours, including across restarts. Existing titles keep their original links and metadata. Unenriched additions are eligible for another metadata lookup on the next check. Import counts and failures are recorded in operation history.
+
+New movies appear under **Recently Added** on the PC website and Android Home. The server publishes one Android catalogue update after the document and TMDB passes finish. Titles without a verified TMDB match and poster stay pending for a later run. Android waits for a published update over the local network while the app is open, then saves the complete update to its offline catalogue in one transaction. Home PC discovery and saved addresses work as before.
 
 ### Android home and away playback
 

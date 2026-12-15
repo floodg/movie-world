@@ -2,10 +2,12 @@
 """Local genre browser for the Movie World SQLite catalogue. Stdlib only."""
 import json
 import argparse
+import os
 import re
 import ssl
 import sqlite3
 import secrets
+from threading import Event
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -13,6 +15,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
 DB = ROOT / "sql-lite" / "movie-world.sqlite"
+LOCAL_DB = ROOT / ".local" / "catalogue.sqlite"
 HOST = "127.0.0.1"
 PORT = 8765
 SEARCH_LIMIT = 48
@@ -44,7 +47,7 @@ CONTENT_TYPES = {
 
 
 def connect():
-    con = sqlite3.connect(f"file:{DB.as_posix()}?mode=ro", uri=True, timeout=30)
+    con = sqlite3.connect(DB.resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA query_only=ON")
     return con
@@ -151,6 +154,20 @@ def movie_card(row):
         "poster_url": row["poster_url"],
         "media_type": row["media_type"],
     }
+
+
+def recently_added_movies():
+    if not table_exists("catalogue_additions"):
+        return []
+    rows = query_all(f"""
+        SELECT m.id, COALESCE(m.title, m.source_title) AS title, m.release_year,
+               m.imdb_rating, m.imdb_votes, m.poster_url, m.media_type
+        FROM catalogue_additions a JOIN movies m ON m.id = a.movie_id
+        WHERE {not_excluded()}
+        ORDER BY a.added_at DESC, m.id DESC
+        LIMIT 24
+        """)
+    return [movie_card(row) for row in rows]
 
 
 def continue_watching_movies(points):
@@ -477,6 +494,7 @@ class Handler(BaseHTTPRequestHandler):
     personal = None
     personal_sync = None
     secure = False
+    catalogue_updates = False
 
     def log_message(self, fmt, *args):
         print("%s - %s" % (self.address_string(), fmt % args), flush=True)
@@ -652,7 +670,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = [part for part in path.split("/") if part]
         if self.tv is None:
             if parts == ["api", "tv", "session"]:
-                self.send_json({"enabled": False})
+                self.send_json({"enabled": False, "catalogue_updates": self.catalogue_updates})
             else:
                 self.send_json({"error": "Play on TV is not enabled on this server."}, 404)
             return
@@ -669,7 +687,7 @@ class Handler(BaseHTTPRequestHandler):
             if body is None:
                 return
         if parts == ["api", "tv", "session"] and method == "GET":
-            self.send_json({"enabled": True, "subtitles": True})
+            self.send_json({"enabled": True, "subtitles": True, "catalogue_updates": self.catalogue_updates})
             return
         manager = self.tv.manager
         try:
@@ -845,6 +863,26 @@ class Handler(BaseHTTPRequestHandler):
 
     def handle_api(self, path, query):
         parts = [part for part in path.split("/") if part]
+        if path == "/api/catalogue/changes" and self.catalogue_updates:
+            from catalogue_updates import wait_for_changes
+
+            params = parse_qs(query)
+            after = params.get("after", ["0"])[0]
+            through = params.get("through", [None])[0]
+            wait = params.get("wait", ["0"])[0]
+            if (not re.fullmatch(r"[0-9]{1,18}", after)
+                    or (through is not None and not re.fullmatch(r"[0-9]{1,18}", through))
+                    or not re.fullmatch(r"[0-9]{1,2}", wait)):
+                self.send_json({"error": "Invalid catalogue cursor"}, 400)
+                return
+            try:
+                payload = wait_for_changes(connect, params.get("source", [""])[0], int(after),
+                                           int(through) if through is not None else None, min(20, int(wait)))
+            except ValueError:
+                self.send_json({"error": "Invalid catalogue revision range"}, 400)
+                return
+            self.send_json(payload)
+            return
         if path == "/api/tizen-catalogue/home":
             raw = parse_qs(query).get('day', ['1'])[0]
             self.send_json(tizen_home(int(raw) if raw.isascii() and raw.isdigit() and len(raw)<4 else 1))
@@ -858,6 +896,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if parts == ["api", "genres"]:
             self.send_json(genres())
+            return
+        if path == "/api/movies/recently-added":
+            self.send_json(recently_added_movies())
             return
         if parts == ["api", "search"]:
             params = parse_qs(query, keep_blank_values=True)
@@ -924,7 +965,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        if not self.path.startswith(("/api/personal", "/api/operations")):
+        if not self.path.startswith(("/api/personal", "/api/operations", "/api/catalogue/")):
             self.send_header("Access-Control-Allow-Origin", "*")
         for name, value in (headers or {}).items():
             self.send_header(name, value)
@@ -939,6 +980,7 @@ def parse_id(value):
 
 
 def main():
+    global DB
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default=HOST)
     parser.add_argument("--port", type=int, default=PORT)
@@ -953,6 +995,16 @@ def main():
         raise SystemExit(f"Database not found: {DB}")
     if not (WEB / "index.html").is_file():
         raise SystemExit(f"Missing frontend: {WEB / 'index.html'}")
+    source_file = LOCAL_DB.with_name("catalogue-source.url")
+    source = os.environ.get("MOVIE_WORLD_CATALOGUE_URL", "").strip()
+    if not source and source_file.is_file():
+        source = source_file.read_text(encoding="utf-8-sig").strip()
+    if source or LOCAL_DB.is_file():
+        from catalogue_updates import initialize
+
+        initialize(DB, LOCAL_DB)
+        DB = LOCAL_DB
+        Handler.catalogue_updates = True
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     scheme = "http"
     if args.cert:
@@ -961,6 +1013,7 @@ def main():
         server.socket = context.wrap_socket(server.socket, server_side=True)
         scheme = "https"
     Handler.secure = scheme == "https"
+    stop_imports = Event()
     tv = start_tv_playback(args) if args.tv_playback else None
     from tvplay.personal import PersonalStore
     from tvplay import config as personal_config
@@ -979,10 +1032,15 @@ def main():
     try:
         from tvplay.operations import event
         event('server', 'PC server started')
+        if source:
+            from catalogue_updates import start_imports, tmdb_key
+
+            start_imports(DB, source, tmdb_key(ROOT / ".env"), stop_imports)
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        stop_imports.set()
         if advertisement is not None:
             advertisement.stop()
         event('server', 'PC server stopped', 'warning')
